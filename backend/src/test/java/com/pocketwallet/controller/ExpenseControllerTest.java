@@ -1,134 +1,89 @@
-package com.pocketwallet.service;
+package com.pocketwallet.controller;
 
 import com.pocketwallet.dto.ExpenseRequest;
 import com.pocketwallet.dto.ExpenseResponse;
-import com.pocketwallet.entity.Expense;
-import com.pocketwallet.exception.ResourceNotFoundException;
-import com.pocketwallet.repository.ExpenseRepository;
+import com.pocketwallet.service.ExpenseService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Optional;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Unit tests for ExpenseService with a mocked repository.
- * These test the service's own logic (date defaulting, blank-to-null,
- * ordering, not-found handling) without starting Spring or MySQL.
+ * Happy-path MockMvc tests for ExpenseController: list (200),
+ * create (201), delete (204). Error paths are covered by
+ * ExpenseControllerErrorTest.
  */
-@ExtendWith(MockitoExtension.class)
-class ExpenseServiceTest {
+@WebMvcTest(ExpenseController.class)
+class ExpenseControllerTest {
 
-    @Mock
-    private ExpenseRepository expenseRepository;
+    @Autowired
+    private MockMvc mockMvc;
 
-    @InjectMocks
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @MockitoBean
     private ExpenseService expenseService;
 
-    private Expense expense(Long id, String title, LocalDate date) {
-        Expense expense = new Expense();
-        expense.setId(id);
-        expense.setTitle(title);
-        expense.setAmount(new BigDecimal("120"));
-        expense.setCategory("餐飲");
-        expense.setExpenseDate(date);
-        return expense;
+    private ExpenseResponse sampleResponse() {
+        return new ExpenseResponse(
+                1L,
+                "午餐",
+                new BigDecimal("120"),
+                "餐飲",
+                LocalDate.of(2026, 11, 12),
+                null,
+                LocalDateTime.of(2026, 11, 12, 12, 0),
+                LocalDateTime.of(2026, 11, 12, 12, 0));
     }
 
     @Test
-    void findAll_shouldReturnExpensesNewestFirst() {
-        Expense newer = expense(2L, "晚餐", LocalDate.of(2026, 11, 13));
-        Expense older = expense(1L, "午餐", LocalDate.of(2026, 11, 12));
-        when(expenseRepository.findAllByOrderByExpenseDateDesc())
-                .thenReturn(List.of(newer, older));
+    void list_shouldReturnExpenses() throws Exception {
+        when(expenseService.findAll()).thenReturn(List.of(sampleResponse()));
 
-        List<ExpenseResponse> result = expenseService.findAll();
-
-        assertThat(result).hasSize(2);
-        assertThat(result.get(0).title()).isEqualTo("晚餐");
-        assertThat(result.get(1).title()).isEqualTo("午餐");
-        verify(expenseRepository).findAllByOrderByExpenseDateDesc();
+        mockMvc.perform(get("/api/expenses"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].title").value("午餐"))
+                .andExpect(jsonPath("$[0].amount").value(120));
     }
 
     @Test
-    void create_shouldDefaultExpenseDateToTodayWhenOmitted() {
+    void create_shouldReturnCreatedExpense() throws Exception {
         ExpenseRequest request = new ExpenseRequest(
-                "午餐", new BigDecimal("120"), "餐飲", null, null);
-        when(expenseRepository.save(any(Expense.class)))
-                .thenAnswer(invocation -> {
-                    Expense saved = invocation.getArgument(0);
-                    saved.setId(1L);
-                    return saved;
-                });
+                "午餐", new BigDecimal("120"), "餐飲",
+                LocalDate.of(2026, 11, 12), null);
+        when(expenseService.create(request)).thenReturn(sampleResponse());
 
-        ExpenseResponse result = expenseService.create(request);
-
-        assertThat(result.expenseDate()).isEqualTo(LocalDate.now());
-        assertThat(result.title()).isEqualTo("午餐");
+        mockMvc.perform(post("/api/expenses")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(1))
+                .andExpect(jsonPath("$.title").value("午餐"));
     }
 
     @Test
-    void create_shouldTurnBlankCategoryAndNoteIntoNull() {
-        ExpenseRequest request = new ExpenseRequest(
-                "午餐", new BigDecimal("120"), "   ", LocalDate.of(2026, 11, 12), "");
-        when(expenseRepository.save(any(Expense.class)))
-                .thenAnswer(invocation -> {
-                    Expense saved = invocation.getArgument(0);
-                    saved.setId(1L);
-                    return saved;
-                });
+    void delete_shouldReturnNoContent() throws Exception {
+        mockMvc.perform(delete("/api/expenses/1"))
+                .andExpect(status().isNoContent());
 
-        ExpenseResponse result = expenseService.create(request);
-
-        assertThat(result.category()).isNull();
-        assertThat(result.note()).isNull();
-    }
-
-    @Test
-    void create_shouldTrimTitle() {
-        ExpenseRequest request = new ExpenseRequest(
-                "  午餐  ", new BigDecimal("120"), null, LocalDate.of(2026, 11, 12), null);
-        when(expenseRepository.save(any(Expense.class)))
-                .thenAnswer(invocation -> {
-                    Expense saved = invocation.getArgument(0);
-                    saved.setId(1L);
-                    return saved;
-                });
-
-        ExpenseResponse result = expenseService.create(request);
-
-        assertThat(result.title()).isEqualTo("午餐");
-    }
-
-    @Test
-    void delete_shouldDeleteExistingExpense() {
-        Expense existing = expense(1L, "午餐", LocalDate.of(2026, 11, 12));
-        when(expenseRepository.findById(1L)).thenReturn(Optional.of(existing));
-
-        expenseService.delete(1L);
-
-        verify(expenseRepository).delete(existing);
-    }
-
-    @Test
-    void delete_shouldThrowWhenExpenseDoesNotExist() {
-        when(expenseRepository.findById(999L)).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> expenseService.delete(999L))
-                .isInstanceOf(ResourceNotFoundException.class)
-                .hasMessageContaining("999");
-        verify(expenseRepository, never()).delete(any(Expense.class));
+        verify(expenseService).delete(1L);
     }
 }
